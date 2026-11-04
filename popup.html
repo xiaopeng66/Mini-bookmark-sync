@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <!-- 手机浏览器（Android Gecko fork）要把弹窗面板当设备宽度来排版，缺这一行就只能靠用户手动缩放。
+         AdGuard / 篡改猴的 popup 都带这一行；桌面浏览器忽略它，不影响桌面弹窗尺寸。 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>极简书签同步</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            /* 桌面 Chromium/Edge/Firefox 的弹窗窗口尺寸由内容宽度决定，所以这里必须给一个确定宽度 */
+            width: 320px;
+            margin: 0;
+            padding: 12px;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+            color: #222;
+            background: #fff;
+        }
+        /* 手机浏览器宿主（可拓/雨见这类 Android Gecko fork）：弹窗面板宽度 = 设备宽度，
+           写死 320px 会只占左边一条、右侧留一大片空白。popup.js 判定到 Android 宿主时
+           会给 <html> 挂 .host-mobile，只有那时才铺满。
+           注意：不要把 100vw 无条件写在 body 上——那样会把桌面弹窗一起撑变形（早年踩过的坑）。 */
+        html.host-mobile body {
+            width: 100%;
+            max-width: none;
+        }
+
+        /* ===== 主页视图 ===== */
+        .card {
+            border: 1px solid #e5e7eb;
+            border-radius: 10px;
+            padding: 14px 14px 12px;
+            box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+        }
+        .card-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 11px;
+            letter-spacing: 2px;
+            color: #6b7280;
+            font-weight: 700;
+        }
+        .badge-ok {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            color: #10b981;
+            font-size: 12px;
+            letter-spacing: 0;
+            font-weight: 600;
+            cursor: pointer;
+            user-select: none;
+            padding: 2px 6px;
+            border-radius: 4px;
+            transition: background 0.15s;
+        }
+        .badge-ok:hover { background: #f3f4f6; }
+        .badge-ok.err { color: #ef4444; }
+        .badge-ok.warn { color: #f59e0b; }
+        .badge-ok.off { color: #9ca3af; }
+        .badge-ok.disabled { cursor: not-allowed; opacity: 0.6; }
+        .badge-ok.disabled:hover { background: transparent; }
+
+        /* ===== 右上角自动同步开关 ===== */
+        .auto-switch {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 2px 4px 2px 6px;
+            border-radius: 999px;
+            cursor: pointer;
+            user-select: none;
+            font-size: 12px;
+            font-weight: 600;
+            letter-spacing: 0;
+            line-height: 1;
+            transition: background 0.15s;
+        }
+        .auto-switch:hover { background: #f3f4f6; }
+        .auto-switch .switch-label {
+            line-height: 1;
+            color: #10b981;
+        }
+        /* 文字为空时彻底不占位（否则 flex gap 会留白） */
+        .auto-switch .switch-label:empty { display: none; }
+        .auto-switch .switch-track {
+            position: relative;
+            width: 26px;
+            height: 14px;
+            background: #10b981;
+            border-radius: 999px;
+            transition: background 0.2s;
+            flex-shrink: 0;
+        }
+        .auto-switch .switch-thumb {
+            position: absolute;
+            top: 1px;
+            left: 13px;
+            width: 12px;
+            height: 12px;
+            background: #fff;
+            border-radius: 50%;
+            box-shadow: 0 1px 2px rgba(0,0,0,0.25);
+            transition: left 0.2s;
+        }
+        .auto-switch.off .switch-label { color: #9ca3af; }
+        .auto-switch.off .switch-track { background: #d1d5db; }
+        .auto-switch.off .switch-thumb { left: 1px; }
+        .auto-switch.disabled {
+            cursor: not-allowed;
+            opacity: 0.5;
+        }
+        .auto-switch.disabled:hover { background: transparent; }
+        .domain-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-top: 10px;
+        }
+        .folder-icon {
+            width: 22px;
+            height: 22px;
+            object-fit: contain;
+        }
+        .domain-title {
+            font-size: 18px;
+            font-weight: 700;
+            color: #111827;
+        }
+        .sub-info {
+            color: #6b7280;
+            font-size: 12px;
+            margin-top: 4px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .info-box {
+            margin-top: 10px;
+            padding: 8px 10px;
+            border: 1px solid #bfdbfe;
+            border-radius: 6px;
+            color: #2563eb;
+            font-size: 12px;
+            background: #f8fbff;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .last-sync-label { flex-shrink: 0; }
+        .last-sync-value { text-align: right; }
+        .info-box.never { color: #6b7280; border-color: #e5e7eb; background: #f9fafb; }
+        .info-box.warn { color: #b45309; border-color: #fcd34d; background: #fffbeb; }
+
+        /* ===== 最近操作日志面板已移除，报错仅在选项页操作日志展示 ===== */
+
+        .action-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-top: 14px;
+            gap: 8px;
+        }
+        .btn {
+            border: 1px solid #d1d5db;
+            background: #fff;
+            border-radius: 6px;
+            padding: 7px 10px;
+            cursor: pointer;
+            font-size: 13px;
+            color: #374151;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .btn:hover { background: #f9fafb; }
+        .btn:disabled { cursor: not-allowed; }
+        .btn-primary {
+            background: #2563eb;
+            color: #fff;
+            border-color: #2563eb;
+        }
+        .btn-primary:hover { background: #1d4ed8; }
+        .icon-btn {
+            width: 36px;
+            height: 32px;
+            padding: 0;
+            justify-content: center;
+            /* 图标严格居中：原来里面是 ⬇/⬆/⟳ 文字字形，位置由字体基线决定，
+               箭头看起来又小又偏。改成 SVG 后由 flex 居中。 */
+            align-items: center;
+            line-height: 1;
+        }
+        .icon-btn svg {
+            width: 16px;
+            height: 16px;
+            display: block;   /* 行内元素会留基线间隙，配合 flex 才算真居中 */
+        }
+        .right-group { display: flex; gap: 6px; }
+
+        .status-bar {
+            margin-top: 10px;
+            font-size: 12px;
+            color: #6b7280;
+            min-height: 16px;
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .status-bar.err .status-text { color: #ef4444; }
+        .status-bar.ok .status-text { color: #10b981; }
+        .status-bar.warn .status-text { color: #b45309; }
+        .status-text {
+            flex: 1;
+            min-width: 0;
+            word-break: break-word;
+        }
+        .auto-sync-tag {
+            color: #2563eb;
+            font-size: 11px;
+            white-space: nowrap;
+            font-weight: 500;
+        }
+        .auto-sync-tag.off { color: #9ca3af; }
+
+        /* 状态栏下方的进度行（仅在有条数时显示） */
+        .progress-line {
+            margin-top: 2px;
+            font-size: 12px;
+            color: #6b7280;
+            line-height: 1.4;
+            padding-left: 28px; /* 与状态文字对齐 */
+        }
+        /* 同步成功那一行：跟状态栏一起变绿，手机上「成了没有」一眼能看明白 */
+        .progress-line.ok { color: #047857; }
+        .progress-line.err { color: #b91c1c; }
+
+        .recovery-entry { margin-top: 10px; padding: 10px; border: 1px solid #fcd34d; border-radius: 6px; background: #fffbeb; }
+        .recovery-entry p { margin: 0 0 8px; font-size: 12px; line-height: 1.5; color: #92400e; }
+        .recovery-entry .btn { width: 100%; justify-content: center; }
+        .recovery-entry .btn:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+
+        /* 支持按钮 */
+        .sponsor-wrap {
+            position: relative;
+            cursor: pointer;
+            user-select: none;
+            flex-shrink: 0;
+        }
+        .sponsor-icon {
+            width: 20px;
+            height: 20px;
+            opacity: 1;
+            transition: opacity 0.15s, filter 0.15s;
+            vertical-align: middle;
+        }
+        .sponsor-wrap:hover .sponsor-icon { content: url('images/nb-filled.svg'); filter: drop-shadow(0 1px 2px rgba(245,158,11,0.3)); cursor: pointer; }
+
+        /* 卡片内码展示区 - 由 JS 控制显示 */
+        .sponsor-area {
+            display: none;
+            text-align: center;
+            margin: 10px -14px -12px;
+            padding: 16px;
+            overflow: hidden;
+        }
+        .sponsor-area.show { display: block; }
+        .sponsor-text {
+            font-size: 14px;
+            color: #f59e0b;
+            font-weight: 500;
+            line-height: 1.6;
+        }
+
+
+        /* 底部添加配置按钮 */
+        .footer-row {
+            margin-top: 12px;
+        }
+        .add-config-btn {
+            width: 100%;
+            background: #2563eb;
+            color: #fff;
+            border: none;
+            border-radius: 8px;
+            padding: 10px;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .add-config-btn:hover { background: #1d4ed8; }
+
+        /* 空态：未配置时的标题区 */
+        .empty-hero {
+            text-align: center;
+            padding: 18px 8px 14px;
+        }
+        .empty-title {
+            font-size: 18px;
+            font-weight: 700;
+            color: #111827;
+            letter-spacing: 1px;
+        }
+        .empty-sub {
+            margin-top: 6px;
+            font-size: 12px;
+            color: #6b7280;
+        }
+
+        /* ===== 配置视图 ===== */
+        .hide { display: none !important; }
+        .config-head {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 8px;
+        }
+        .config-head h3 {
+            margin: 0;
+            font-size: 16px;
+            flex: 1;
+        }
+        label {
+            display: block;
+            font-size: 12px;
+            color: #374151;
+            margin-top: 8px;
+            margin-bottom: 3px;
+        }
+        input[type="text"], input[type="password"], select {
+            width: 100%;
+            padding: 7px 9px;
+            border: 1px solid #d1d5db;
+            border-radius: 6px;
+            font-size: 13px;
+            outline: none;
+            transition: border-color 0.15s;
+        }
+        input:focus, select:focus { border-color: #2563eb; }
+        .security-hint {
+            margin-top: 3px;
+            padding: 5px 7px;
+            background: #fffbeb;
+            border: 1px solid #fcd34d;
+            border-radius: 4px;
+            color: #b45309;
+            font-size: 11px;
+            line-height: 1.3;
+        }
+        .field-hint {
+            margin-top: 2px;
+            padding: 3px 2px;
+            color: #9ca3af;
+            font-size: 11px;
+            line-height: 1.3;
+            max-height: 0;
+            overflow: hidden;
+            opacity: 0;
+            transition: max-height 0.2s ease, opacity 0.2s ease;
+        }
+        .field-hint.show {
+            max-height: 40px;
+            opacity: 1;
+        }
+        .row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-top: 10px;
+        }
+        .row input[type="checkbox"] { width: auto; margin: 0; }
+        hr { border: none; border-top: 1px solid #eee; margin: 10px 0 2px; }
+        .btn-row {
+            display: flex;
+            gap: 8px;
+            margin-top: 10px;
+        }
+        .btn-row .btn { flex: 1; justify-content: center; }
+        /* 配置视图顶栏的三个按钮（返回 / 清空配置 / 清空表单）＝主页图标按钮的同一外形：
+           `.btn` + `.icon-btn`（36×32、圆角 6、hover 浅灰）+ 内联 SVG。以前这里是
+           ← / 🗑 / ✕ 三个文字字形（尺寸、基线、圆角都和主页按钮对不上，手机上一排三个
+           大小不一）。危险语义只靠配色区分，外形不再自成一套：
+             · danger（清空表单）＝红描边红字；
+             · danger-strong（清空配置）＝实红底白字 —— 两者必须一眼分得开。 */
+        .btn.icon-btn.danger { border-color: #fecaca; color: #ef4444; }
+        .btn.icon-btn.danger:hover { background: #fef2f2; }
+        .btn.icon-btn.danger-strong { background: #ef4444; border-color: #dc2626; color: #fff; }
+        .btn.icon-btn.danger-strong:hover { background: #dc2626; }
+
+        /* ===== 密码显示/隐藏 ===== */
+        .password-wrap {
+            position: relative;
+        }
+        .password-wrap input {
+            padding-right: 36px; /* 为眼睛按钮留位 */
+        }
+        .password-toggle {
+            position: absolute;
+            right: 4px;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 28px;
+            height: 28px;
+            padding: 0;
+            border: none;
+            background: transparent;
+            cursor: pointer;
+            font-size: 15px;
+            color: #6b7280;
+            border-radius: 4px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            transition: background 0.15s, color 0.15s;
+            line-height: 1;
+        }
+        .password-toggle:hover { background: #f3f4f6; color: #111827; }
+        .password-toggle:focus { outline: none; background: #f3f4f6; }
+
+        /* ===== 未保存状态提示 ===== */
+
+        /* 修改过但未保存的字段：左侧橙色竖条 */
+        input.dirty-field,
+        select.dirty-field {
+            border-left: 3px solid #f59e0b;
+            background: #fffdf6;
+        }
+        /* checkbox 与其 label 一起高亮 */
+        .row.dirty-field {
+            background: #fffdf6;
+            border-radius: 4px;
+            padding: 2px 4px;
+            margin-left: -4px;
+        }
+
+        /* 保存按钮：脏态时强调 */
+        .btn-primary.dirty {
+            box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.45);
+            animation: save-pulse 1.8s ease-out infinite;
+            position: relative;
+        }
+        .btn-primary.dirty::after {
+            content: '';
+            position: absolute;
+            top: 6px;
+            right: 8px;
+            width: 6px;
+            height: 6px;
+            background: #fbbf24;
+            border-radius: 50%;
+            box-shadow: 0 0 4px rgba(251, 191, 36, 0.8);
+        }
+        @keyframes save-pulse {
+            0%   { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.45); }
+            70%  { box-shadow: 0 0 0 5px rgba(37, 99, 235, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0); }
+        }
+
+        /* ===== 自定义确认模态框 ===== */
+        .modal-overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(17, 24, 39, 0.45);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 9999;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.15s ease;
+        }
+        .modal-overlay.show {
+            opacity: 1;
+            pointer-events: auto;
+        }
+        .modal-box {
+            width: 280px;
+            background: #fff;
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.18);
+            padding: 18px 18px 14px;
+            transform: translateY(6px) scale(0.98);
+            transition: transform 0.18s ease;
+            position: relative;
+        }
+        .modal-overlay.show .modal-box { transform: translateY(0) scale(1); }
+        .modal-icon {
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            background: #fee2e2;
+            color: #dc2626;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 20px;
+            margin: 0 auto 10px;
+        }
+        .modal-title {
+            font-size: 15px;
+            font-weight: 700;
+            color: #111827;
+            text-align: center;
+            margin-bottom: 8px;
+        }
+        .modal-body {
+            font-size: 12px;
+            color: #4b5563;
+            line-height: 1.55;
+            text-align: center;
+            margin-bottom: 14px;
+        }
+        .modal-body .note {
+            display: block;
+            margin-top: 6px;
+            color: #9ca3af;
+            font-size: 11px;
+        }
+        .modal-body .note-inline {
+            color: #9ca3af;
+            font-size: 11px;
+            margin-left: 4px;
+        }
+        .modal-actions {
+            display: flex;
+            gap: 8px;
+        }
+        .modal-btn {
+            flex: 1;
+            border-radius: 6px;
+            padding: 8px 10px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            border: 1px solid transparent;
+            transition: background 0.15s, border-color 0.15s;
+        }
+        .modal-btn-cancel {
+            background: #fff;
+            color: #374151;
+            border-color: #d1d5db;
+        }
+        .modal-btn-cancel:hover { background: #f9fafb; }
+        .modal-btn-danger {
+            background: #ef4444;
+            color: #fff;
+            border-color: #dc2626;
+        }
+        .modal-btn-danger:hover { background: #dc2626; }
+        .modal-close {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            width: 24px;
+            height: 24px;
+            border: none;
+            background: transparent;
+            color: #9ca3af;
+            font-size: 18px;
+            line-height: 24px;
+            text-align: center;
+            cursor: pointer;
+            border-radius: 4px;
+            padding: 0;
+            display: none;
+        }
+        .modal-close:hover { background: #f3f4f6; color: #6b7280; }
+        .modal-close.show { display: block; }
+    </style>
+</head>
+<body>
+    <!-- ===== 主页视图 ===== -->
+    <div id="homeView">
+        <!-- 未配置态才展示：居中的空态提示 -->
+        <div id="emptyHero" class="empty-hero hide">
+            <div class="empty-title">极简同步，书签随身带</div>
+            <div class="empty-sub">简单好用的书签同步工具，体积小巧、干净无广告。</div>
+        </div>
+
+        <div id="homeCard" class="card">
+            <div class="card-head">
+                <span>极简书签同步<span id="supportTag"></span></span>
+                <span id="connBadge" class="auto-switch off" title="点击切换自动同步" role="switch" aria-checked="false">
+                    <span class="switch-label"></span>
+                    <span class="switch-track"><span class="switch-thumb"></span></span>
+                </span>
+            </div>
+
+            <div class="domain-row">
+                <img class="folder-icon" src="icons/icon.png" alt="">
+                <span id="domainText" class="domain-title">未配置</span>
+            </div>
+            <div id="subInfo" class="sub-info">点击下方「添加配置」开始使用</div>
+
+            <div id="lastSyncBox" class="info-box never">
+                <span class="last-sync-label">上次同步：</span>
+                <span id="lastSyncTime" class="last-sync-value">从未</span>
+            </div>
+
+            <div class="action-row">
+                <button id="openConfigBtn" class="btn" title="设置">⚙️ 设置</button>
+                <div class="right-group">
+                    <button id="downloadBtn" class="btn icon-btn" title="从云端下载（增量：云端新增的导入本机，云端已删除的也从本机删掉）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.5v10"/><path d="M7.5 10 12 14.5 16.5 10"/><path d="M5 19h14"/></svg></button>
+                    <button id="uploadBtn" class="btn icon-btn" title="上传到云端（本机为准；云端已删除的会先从本机删掉）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19.5v-10"/><path d="M7.5 14 12 9.5 16.5 14"/><path d="M5 5h14"/></svg></button>
+                    <button id="syncBtn" class="btn icon-btn btn-primary" title="两端合并同步（增量增删，推荐）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 9.5h11"/><path d="M14.5 6.5 17.5 9.5 14.5 12.5"/><path d="M17.5 14.5h-11"/><path d="M9.5 11.5 6.5 14.5 9.5 17.5"/></svg></button>
+                </div>
+            </div>
+
+            <div class="status-bar">
+                <div id="sponsorBtn" class="sponsor-wrap" title="">
+                    <img class="sponsor-icon" src="images/nb.svg" alt="支持">
+                </div>
+                <span id="status" class="status-text">就绪</span>
+                <span id="autoSyncTag" class="auto-sync-tag off">自动同步未启用(右上角启用)</span>
+            </div>
+
+            <div id="progressLine" class="progress-line hide">进度：—</div>
+            <div id="localRecoveryEntry" class="recovery-entry hide">
+                <p>有未完成的本地事务。旧备份已保留，请检查后再同步。</p>
+                <button type="button" id="openRecoveryBtn" class="btn">打开本地书签恢复</button>
+            </div>
+
+            <div id="sponsorArea" class="sponsor-area">
+                <div id="sponsorText" class="sponsor-text">💖 喜欢这个工具？支持作者继续改进<br><a href="https://jagshen.github.io/Mini-bookmark-sync/support.html" target="_blank" style="color:#f59e0b;text-decoration:underline;">支持作者 →</a></div>
+            </div>
+        </div>
+
+        <div id="footerRow" class="footer-row hide">
+            <button id="addConfigBtn" class="add-config-btn">+ 添加配置</button>
+        </div>
+    </div>
+
+    <!-- ===== 配置视图 ===== -->
+    <div id="configView" class="hide">
+        <div class="config-head">
+            <button id="backBtn" class="btn icon-btn" title="返回" aria-label="返回"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.5 11H6"/><path d="M10.5 6 5.5 11l5 5"/></svg></button>
+            <h3>极简配置</h3>
+            <button id="deleteConfigBtn" class="btn icon-btn danger-strong hide" title="清空极简配置，请谨慎操作" aria-label="清空极简配置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5l11 11"/><path d="M17.5 6.5l-11 11"/></svg></button>
+            <button id="clearConfigBtn" class="btn icon-btn danger" title="仅清空表单" aria-label="仅清空表单"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 7.5h13"/><path d="M9.5 7.5V6.2A1.2 1.2 0 0 1 10.7 5h2.6a1.2 1.2 0 0 1 1.2 1.2v1.3"/><path d="M7.4 7.5l.8 10.1A1.5 1.5 0 0 0 9.7 19h4.6a1.5 1.5 0 0 0 1.5-1.4l.8-10.1"/></svg></button>
+        </div>
+
+        <label>WebDAV 地址</label>
+        <input type="text" id="webdav_url" placeholder="https://example.com/dav/">
+        <div class="security-hint hide" id="insecureUrlHint">⚠️ 该地址用的是明文 <b>http</b>，账号和密码会以明文经过网络传输（且文件内容也不加密）。建议改用 https 地址。</div>
+        <label>用户名</label>
+        <input type="text" id="webdav_user">
+        <label>应用密码</label>
+        <div class="password-wrap">
+            <input type="password" id="webdav_password">
+            <button type="button" id="togglePasswordBtn" class="password-toggle" title="显示密码" aria-label="显示密码" aria-pressed="false">👁</button>
+        </div>
+        <div class="security-hint">⚠️ 密码仅存储在本地浏览器，不会上传至第三方服务器</div>
+        <label>云端同步文件夹 <span style="color:#f59e0b;font-weight:400;font-size:11px;">（多端同步请在「更多配置」里调整）</span></label>
+        <input type="text" id="webdav_path" placeholder="/minibookmark">
+        <div class="field-hint" id="pathHint">输入文件夹路径即可，如 /minibookmark</div>
+
+        <hr>
+
+        <div class="row" id="syncEnabledRow">
+            <input type="checkbox" id="syncEnabled">
+            <label for="syncEnabled" style="margin:0;">启用自动同步</label>
+        </div>
+
+        <div id="syncOptions" class="hide">
+            <label>同步类型</label>
+            <select id="syncTypeSelect">
+                <option value="merge" selected>合并书签（两端合并）</option>
+                <option value="upload">上传书签（本地覆盖云端）</option>
+                <option value="download">下载书签（云端覆盖本地）</option>
+            </select>
+
+            <label>自动同步间隔（分钟）</label>
+            <select id="intervalSelect">
+                <option value="15">15 分钟</option>
+                <option value="30" selected>30 分钟</option>
+                <option value="60">1 小时</option>
+                <option value="120">2 小时</option>
+            </select>
+        </div>
+
+        <div class="btn-row">
+            <button id="testConnectionBtn" class="btn">测试连接</button>
+            <button id="saveBtn" class="btn btn-primary">保存</button>
+        </div>
+
+        <div id="configStatus" class="status-bar"><span id="configStatusText"></span><a href="#" id="openOptionsLink" style="color:#2563eb;text-decoration:none;font-size:11px;margin-left:auto;">更多配置</a></div>
+    </div>
+
+    <!-- ===== 通用确认模态框 ===== -->
+    <div id="confirmModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-hidden="true">
+        <div class="modal-box">
+            <button id="confirmCloseBtn" class="modal-close" type="button" aria-label="关闭">&times;</button>
+            <div id="confirmIcon" class="modal-icon">!</div>
+            <div id="confirmTitle" class="modal-title">确认操作</div>
+            <div id="confirmBody" class="modal-body"></div>
+            <div class="modal-actions">
+                <button id="confirmCancelBtn" class="modal-btn modal-btn-cancel" type="button">取消</button>
+                <button id="confirmOkBtn" class="modal-btn modal-btn-danger" type="button">确定</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="lib/constants.js"></script>
+    <script src="lib/utils.js"></script>
+    <script src="popup.js"></script>
+</body>
+</html>
