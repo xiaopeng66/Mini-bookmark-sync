@@ -876,9 +876,9 @@ describe('自动同步：宿主给的是「一调就抛」的 alarms + 消息通
         let injected = false;
         sandbox.MiniSync.storage.getLocal = function (keys) {
           const list = Array.isArray(keys) ? keys : [];
-          // 只打校准那一次读取（3 个键、含 sync_interval）——
-          // 补跑与台账的读取（5 个键）不许受影响，否则测的就不是失败域隔离了。
-          if (!injected && list.length === 3 && list.indexOf('sync_interval') >= 0 && list.indexOf('auto_sync_next_at') < 0) {
+          // 只打校准配置读取，允许额外读取旧格式配置；补跑与台账读取不能受影响。
+          if (!injected && list.includes('sync_enabled') && list.includes('webdav_url') &&
+              list.includes('sync_interval') && !list.includes('auto_sync_next_at') && !list.includes('webdav_user')) {
             injected = true;
             return Promise.reject(new Error('storage 抖动'));
           }

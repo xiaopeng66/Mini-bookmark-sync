@@ -110,6 +110,7 @@ function backgroundMessageCase(action, extras = {}) {
     _bgErrors: [{ message: 'password secret private bookmark' }], HAS_BOOKMARKS_API: true,
     ...extras };
   vm.createContext(ctx);
+  vm.runInContext(source('lib/constants.js'), ctx);
   vm.runInContext(source('lib/utils.js'), ctx);
   const bg = source('background.js');
   const start = bg.indexOf("case '" + action + "':");
@@ -138,6 +139,7 @@ test('popup missing-response ledger recovery retains a partial warning and per-f
   const ctx = { URL, setTimeout, clearTimeout, console, chrome: { runtime: { async sendMessage() {} } },
     setStatus() {}, renderProgressLine() {}, applySyncResult(action, label, status, result) { statuses.push({ status, result }); } };
   vm.createContext(ctx);
+  vm.runInContext(source('lib/constants.js'), ctx);
   vm.runInContext(source('lib/utils.js'), ctx);
   const popup = source('popup.js');
   vm.runInContext(popup.slice(popup.indexOf('const SYNC_ACTION_LABELS ='), popup.indexOf('// 同步结果落地：状态行')), ctx);
@@ -161,6 +163,7 @@ test('reopened popup retains persisted bridge partial warning instead of paintin
     statusProbeKey() { return 'key'; }, _statusProbe: { async run(key, fn) { return fn(); } },
     CONN_PROBE_HARD_MS: 1, renderBusySync() {}, URL };
   vm.createContext(ctx);
+  vm.runInContext(source('lib/constants.js'), ctx);
   vm.runInContext(source('lib/utils.js'), ctx);
   Object.assign(ctx.MiniSync.utils, { pickConnStatus() { return { text: 'Connected', level: 'ok' }; },
     async raceHardTimeout(p) { return p; }, async syncStatusConfigKey() { return 'current'; }, connCacheFromResult() { return null; } });
@@ -184,6 +187,7 @@ function popupSaveRuntime(folder = '/custom') {
     async clearDraft() {}, updateDirtyUI() {}, _statusProbe: { invalidate() {} }, CONN_CACHE_STORAGE_KEY: 'cache',
     setTimeout() {}, showHome() {}, savedBaseline: null };
   vm.createContext(ctx);
+  vm.runInContext(source('lib/constants.js'), ctx);
   vm.runInContext(source('lib/utils.js'), ctx);
   ctx.MiniSync.utils.requestHostPermission = async () => true;
   const popup = source('popup.js');
@@ -208,6 +212,7 @@ test.each(['old-target', undefined])('popup probes current configuration instead
     setStatus(text, level) { statuses.push({ text, level }); }, renderProgressLine() {}, statusProbeKey() { return 'new'; },
     _statusProbe: { async run(key, fn) { return fn(); } }, CONN_PROBE_HARD_MS: 1, renderBusySync() {} };
   vm.createContext(ctx);
+  vm.runInContext(source('lib/constants.js'), ctx);
   vm.runInContext(source('lib/utils.js'), ctx);
   Object.assign(ctx.MiniSync.utils, { async syncStatusConfigKey() { return 'current'; }, pickConnStatus() { return { text: 'Checking' }; },
     async raceHardTimeout(p) { return p; }, connCacheFromResult() { return null; } });

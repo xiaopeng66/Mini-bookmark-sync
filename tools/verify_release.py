@@ -1,6 +1,7 @@
-"""Independently verify v2.4.0 release artifacts without building or reading signing keys.
+"""Independently verify v2.4.1 release artifacts without building or reading signing keys.
 
 Run from anywhere: python tools/verify_release.py
+To omit an unavailable signed CRX explicitly: python tools/verify_release.py --skip-crx
 To inspect older artifacts: python tools/verify_release.py --artifact chromium-zip=dist/old.zip
 """
 import argparse
@@ -12,8 +13,8 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-EXPECTED_VERSION = '2.4.0'
-PERSISTENT_VERSION = '2.4.0.1'
+EXPECTED_VERSION = '2.4.1'
+PERSISTENT_VERSION = '2.4.1.1'
 DIRECTORIES = ('adapters', 'core', 'lib', 'model', 'icons')
 FILES = ('background.js', 'options.html', 'options.js', 'popup.html', 'popup.js',
          'images/nb.svg', 'images/nb-filled.svg')
@@ -197,18 +198,32 @@ def verify(label, path, runtime, expected_manifest):
     return issues, digest
 
 
+def artifact_paths(dist, overrides=(), skip_crx=False):
+    paths = {label: Path(dist) / name for label, name in ARTIFACTS.items()}
+    for override in overrides:
+        label, separator, path = override.partition('=')
+        if not separator or label not in ARTIFACTS:
+            raise ValueError('expected LABEL=PATH, LABEL in: ' + ', '.join(ARTIFACTS))
+        paths[label] = Path(path)
+    if skip_crx:
+        paths.pop('chromium-crx', None)
+    return paths
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dist', type=Path, default=ROOT / 'dist', help='artifact directory')
     parser.add_argument('--artifact', action='append', default=[], metavar='LABEL=PATH',
                         help='override a single artifact path (use to inspect old packages)')
+    parser.add_argument('--skip-crx', action='store_true',
+                        help='explicitly verify a release that omits its signed Chromium CRX')
     args = parser.parse_args()
-    paths = {label: args.dist / name for label, name in ARTIFACTS.items()}
-    for override in args.artifact:
-        label, separator, path = override.partition('=')
-        if not separator or label not in ARTIFACTS:
-            parser.error('expected LABEL=PATH, LABEL in: ' + ', '.join(ARTIFACTS))
-        paths[label] = Path(path)
+    try:
+        paths = artifact_paths(args.dist, args.artifact, args.skip_crx)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.skip_crx:
+        print('SKIP chromium-crx: explicitly omitted with --skip-crx')
     source = json.loads((ROOT / 'manifest.json').read_text(encoding='utf-8'))
     package = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))
     lock = json.loads((ROOT / 'package-lock.json').read_text(encoding='utf-8'))
