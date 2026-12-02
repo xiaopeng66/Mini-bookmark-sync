@@ -431,16 +431,17 @@ const ENDPOINT_MIRROR_KEYS = [
 async function syncEndpointsFromCloud() {
   try {
     const r = await chrome.storage.local.get(
-      ['webdav_url', 'webdav_user', 'webdav_password'].concat(ENDPOINT_MIRROR_KEYS)
+      ['webdav_config', 'webdav_url', 'webdav_user', 'webdav_password', 'webdav_bookmark_path'].concat(ENDPOINT_MIRROR_KEYS)
     );
-    if (!r.webdav_url || !r.webdav_user || !r.webdav_password) return;
+    const config = MiniSync.utils.resolveWebDAVConfigData(r);
+    if (!config.url || !config.username || !config.password) return;
     if (ENDPOINT_MIRROR_KEYS.every((k) => r[k] !== undefined)) return;   // 本地齐全，不用问云端
     const result = await chrome.runtime.sendMessage({
       action: 'getEndpoints',
-      webdavUrl: r.webdav_url,
-      webdavUser: r.webdav_user,
-      webdavPassword: r.webdav_password,
-      webdavPath: r.webdav_bookmark_path
+      webdavUrl: config.url,
+      webdavUser: config.username,
+      webdavPassword: config.password,
+      webdavPath: config.filename.includes('/') ? config.filename.slice(0, config.filename.lastIndexOf('/')) : ''
     });
     if (!result || !result.ok || !result.endpoints) return;
     // background 已按 deviceId 解包，这里直接拿扁平结构
@@ -469,8 +470,9 @@ async function syncEndpointsFromCloud() {
 
 // 根据配置完整度切换主页展示
 function renderHome(cfg) {
-  const configured = !!(cfg.webdav_url && cfg.webdav_user && cfg.webdav_password);
-  const host = parseHost(cfg.webdav_url);
+  const config = MiniSync.utils.resolveWebDAVConfigData(cfg);
+  const configured = !!(config.url && config.username && config.password);
+  const host = parseHost(config.url);
 
   // 支持标签：根据 berry/via/aira 开关动态显示
   const supportTag = document.getElementById('supportTag');
@@ -484,7 +486,7 @@ function renderHome(cfg) {
 
   if (configured) {
     domainText.innerText = '极简同步，书签随身带';
-    subInfo.innerText = `${cfg.webdav_user || ''}@${host}`;
+    subInfo.innerText = `${config.username || ''}@${host}`;
 
     homeCard.classList.remove('hide');
     emptyHero.classList.add('hide');
@@ -616,7 +618,8 @@ async function updateHomeStatus() {
     'sync_status', 'sync_error', 'sync_action', 'sync_status_config_key', 'local_bookmark_backup_meta'
   ]);
   if (!isCurrent()) return;
-  const configured = !!(r.webdav_url && r.webdav_user && r.webdav_password);
+  const config = MiniSync.utils.resolveWebDAVConfigData(r);
+  const configured = !!(config.url && config.username && config.password);
   if (!configured) {
     setStatus('');
     renderProgressLine(null);
@@ -659,10 +662,10 @@ async function updateHomeStatus() {
     const request = () => MiniSync.utils.raceHardTimeout(
       chrome.runtime.sendMessage({
         action: 'checkConfig',
-        webdavUrl: r.webdav_url,
-        webdavUser: r.webdav_user,
-        webdavPassword: r.webdav_password,
-        webdavPath: r.webdav_bookmark_path
+        webdavUrl: config.url,
+        webdavUser: config.username,
+        webdavPassword: config.password,
+        webdavPath: config.filename.includes('/') ? config.filename.slice(0, config.filename.lastIndexOf('/')) : ''
       }),
       CONN_PROBE_HARD_MS
     );
@@ -742,6 +745,8 @@ backBtn.onclick = showHome;
 // ========== 数据加载 ==========
 async function loadAll() {
   const result = await chrome.storage.local.get([
+    'webdav_config',
+    'webdav_bookmark_path',
     'webdav_url',
     'webdav_user',
     'webdav_password',
@@ -884,6 +889,7 @@ function updateDirtyUI() {
 
 async function loadConfigForm() {
   const result = await chrome.storage.local.get([
+    'webdav_config',
     'webdav_url',
     'webdav_user',
     'webdav_password',
@@ -894,22 +900,20 @@ async function loadConfigForm() {
     DRAFT_KEY
   ]);
 
+  const config = MiniSync.utils.resolveWebDAVConfigData(result);
+  const folder = config.filename.includes('/') ? config.filename.slice(0, config.filename.lastIndexOf('/')) : '';
   const saved = {
-    webdav_url: result.webdav_url || '',
-    webdav_user: result.webdav_user || '',
-    webdav_password: result.webdav_password || '',
-    webdav_bookmark_path: result.webdav_bookmark_path || '/minibookmark',
+    webdav_url: config.url,
+    webdav_user: config.username,
+    webdav_password: config.password,
+    webdav_bookmark_path: result.webdav_bookmark_path !== undefined || result.webdav_config ? folder : '/minibookmark',
     sync_enabled: !!result.sync_enabled,
     sync_interval: result.sync_interval || 30,
     sync_type: result.sync_type || 'merge'
   };
-  // ★ 存量脏值自愈：此前误把文件名当文件夹保存的（如 /minibookmarks.xbel），
-  //   打开配置页时自动纠正为目录并写回，避免双层嵌套路径。
+  // 存量误填的文件名只在表单中纠正，待用户保存；打开表单不能覆盖较新的配置。
   const savedPathFix = sanitizeFolderPathInput(saved.webdav_bookmark_path);
-  if (savedPathFix.corrected) {
-    saved.webdav_bookmark_path = savedPathFix.path;
-    try { chrome.storage.local.set({ webdav_bookmark_path: savedPathFix.path }).catch(() => {}); } catch (_) {}
-  }
+  if (savedPathFix.corrected) saved.webdav_bookmark_path = savedPathFix.path;
   // 记录基线用于脏态对比
   savedBaseline = { ...saved };
 
@@ -1062,9 +1066,9 @@ saveBtn.onclick = async () => {
 };
 
 clearConfigBtn.onclick = async () => {
-  // 判断配置是否已保存（storage 中有 webdav_url）
-  const stored = await chrome.storage.local.get(['webdav_url']);
-  const hasConfig = !!(stored.webdav_url);
+  // 判断配置是否已保存，兼容只保存嵌套配置的旧版本。
+  const stored = await chrome.storage.local.get(['webdav_config', 'webdav_url']);
+  const hasConfig = !!MiniSync.utils.resolveWebDAVConfigData(stored).url;
 
   if (hasConfig) {
     // ====== 配置已保存：选择清除范围 ======

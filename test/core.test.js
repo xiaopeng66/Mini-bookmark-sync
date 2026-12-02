@@ -77,7 +77,7 @@ describe('storage.getWebdavConfig — 返回字段一致性（防 401 回归）'
     expect(cfg.filename).toBe('/bk/my-bookmarks.xbel');
   });
 
-  test('旧默认主文件名（带路径）自动迁移为 minibookmarks.xbel 并持久化', async () => {
+  test('旧默认主文件名（带路径）在内存中迁移，不回写配置', async () => {
     chrome.storage.local._store = {
       webdav_url: 'https://dav.example.com',
       webdav_user: 'alice',
@@ -92,11 +92,10 @@ describe('storage.getWebdavConfig — 返回字段一致性（防 401 回归）'
     };
     const cfg = await getWebdavConfig();
     expect(cfg.filename).toBe('/minibookmark/minibookmarks.xbel');
-    // 迁移结果已写回存储，无需每次重新迁移
-    expect(chrome.storage.local._store.webdav_config.filename).toBe('/minibookmark/minibookmarks.xbel');
+    expect(chrome.storage.local._store.webdav_config.filename).toBe('/minibookmark/bookmarks.xbel');
   });
 
-  test('旧默认主文件名（裸名）自动迁移为 minibookmarks.xbel 并持久化', async () => {
+  test('旧默认主文件名（裸名）在内存中迁移，不回写配置', async () => {
     chrome.storage.local._store = {
       webdav_config: {
         url: 'https://dav.example.com',
@@ -107,7 +106,7 @@ describe('storage.getWebdavConfig — 返回字段一致性（防 401 回归）'
     };
     const cfg = await getWebdavConfig();
     expect(cfg.filename).toBe('minibookmarks.xbel');
-    expect(chrome.storage.local._store.webdav_config.filename).toBe('minibookmarks.xbel');
+    expect(chrome.storage.local._store.webdav_config.filename).toBe('bookmarks.xbel');
   });
 
   test('旧格式独立 key 回退，且返回字段名为 username', async () => {

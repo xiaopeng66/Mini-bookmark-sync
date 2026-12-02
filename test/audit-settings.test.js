@@ -110,6 +110,17 @@ describe('settings audit regressions', () => {
     expect(h.element('chromeFolder').textContent).toBe('/custom');
   });
 
+  test('export includes nested-only credentials without migrating stored configuration', async () => {
+    const initial = { webdav_config: { url: 'https://dav.invalid', username: 'u', password: 'p', filename: '/custom/own.xbel' } };
+    const h = harness(initial);
+    let exported;
+    h.ctx.downloadTextFile = (_name, text) => { exported = JSON.parse(text); };
+    h.run(section("document.getElementById('exportConfigBtn')?.addEventListener", "document.getElementById('importConfigBtn')?.addEventListener"));
+    await h.element('exportConfigBtn').handlers.click();
+    expect(exported?.config).toMatchObject({ webdav_url: 'https://dav.invalid', webdav_user: 'u', webdav_password: 'p', webdav_bookmark_path: '/custom' });
+    expect(h.store).toEqual(initial);
+  });
+
   test('diagnostic handler never renders or copies a thrown raw secret', async () => {
     const h = harness();
     h.ctx.navigator = {};
@@ -196,12 +207,12 @@ describe('settings audit regressions', () => {
     expect(switched.patch.webdav_config.password).toBe('');
   });
 
-  test('nested-only custom filename survives settings reader normalization', async () => {
-    const h = harness({ webdav_config: { url: 'https://same.invalid/dav', username: 'u', password: 'p', filename: '/custom/book.xbel' } });
+  test('nested-only custom filename is resolved without rewriting configuration', async () => {
+    const initial = { webdav_config: { url: 'https://same.invalid/dav', username: 'u', password: 'p', filename: '/custom/book.xbel' } };
+    const h = harness(initial);
     h.run(section('async function readWebDAVConfig()', '// ========== 配置 Keys'));
     expect((await h.ctx.readWebDAVConfig()).path).toBe('/custom');
-    expect(h.store.webdav_config.filename).toBe('/custom/book.xbel');
-    expect(h.store.webdav_bookmark_path).toBe('/custom');
+    expect(h.store).toEqual(initial);
   });
 
   test('diagnostic sanitizer removes ledger titles and URL-bearing error strings recursively', () => {

@@ -257,8 +257,8 @@ chrome.bookmarks.onMoved.addListener((id, moveInfo) => {
     //    迁回云端旧位置（表现为「挪动书签后自动同步，书签又跑回原处」）。
     //    同步进行中不触发：已经有事务在跑，这一轮改动会在下一轮自动同步带上。
     if (!syncing && affected.size > 0) {
-      const moveCfg = await MiniSync.storage.getLocal(['sync_enabled', 'webdav_url']);
-      if (moveCfg.sync_enabled && moveCfg.webdav_url) {
+      const moveCfg = await MiniSync.storage.getLocal(['sync_enabled', 'webdav_url', 'webdav_config']);
+      if (moveCfg.sync_enabled && MiniSync.utils.resolveWebDAVConfigData(moveCfg).url) {
         if (_moveDebounceTimer) clearTimeout(_moveDebounceTimer);
         _moveDebounceTimer = setTimeout(async () => {
           _moveDebounceTimer = null;
@@ -668,9 +668,10 @@ function onRuntimeMessage(message, sender, sendResponse) {
         } catch (e) {
           bookmarkCount = { ok: false, code: HAS_BOOKMARKS_API ? 'BOOKMARKS_API_FAILED' : 'NO_BOOKMARKS_API', error: (e && e.message) || String(e) };
         }
-        const cfg = await MiniSync.storage.getLocal(['webdav_url', 'sync_enabled']);
-        const perm = cfg.webdav_url
-          ? await MiniSync.utils.hasHostPermission(cfg.webdav_url)
+        const cfg = await MiniSync.storage.getLocal(['webdav_url', 'webdav_config', 'sync_enabled']);
+        const config = MiniSync.utils.resolveWebDAVConfigData(cfg);
+        const perm = config.url
+          ? await MiniSync.utils.hasHostPermission(config.url)
           : { ok: true, skipped: true };
         return MiniSync.utils.sanitizeDiagnosticValue({
           ok: true,
@@ -704,7 +705,7 @@ function onRuntimeMessage(message, sender, sendResponse) {
           //   （exists=false / apiAvailable=false 都能直接读出来，不必再猜）。
           autoAlarm: await describeAutoAlarm(),
           autoSyncNextAt: (await MiniSync.storage.getLocal(['auto_sync_next_at'])).auto_sync_next_at || null,
-          webdavUrl: cfg.webdav_url || '',
+          webdavUrl: config.url || '',
           syncEnabled: !!cfg.sync_enabled,
           permissionQuery: perm,       // 权限接口可用性（不可用会带超时原文）
           moduleErrors: _bgErrors.slice(-10)
@@ -1077,15 +1078,16 @@ function handleAsyncResponse(sendResponse, asyncFn) {
  * 「想要的」（配置）与「实际有的」（宿主）分开报，用户一眼能看出是配置没开还是定时器没挂上。
  */
 async function describeAutoAlarm() {
-  const r = await MiniSync.storage.getLocal(['sync_enabled', 'sync_interval', 'webdav_url']);
+  const r = await MiniSync.storage.getLocal(['sync_enabled', 'sync_interval', 'webdav_url', 'webdav_config']);
+  const config = MiniSync.utils.resolveWebDAVConfigData(r);
   const interval = MiniSync.utils.clampSyncInterval(r.sync_interval);
   const a = HAS_ALARMS_API ? await alarmGet(SYNC_ALARM) : null;
   return {
     apiAvailable: HAS_ALARMS_API,
     alarmsSurface: describeAlarmsSurface(),
-    wanted: !!(r.sync_enabled && r.webdav_url),
+    wanted: !!(r.sync_enabled && config.url),
     syncEnabled: !!r.sync_enabled,
-    hasUrl: !!r.webdav_url,
+    hasUrl: !!config.url,
     interval: interval,
     exists: !!a,
     periodInMinutes: a ? a.periodInMinutes : null,
@@ -1159,8 +1161,9 @@ async function alarmClear(name) {
  */
 async function ensureAutoSyncAlarm(reason, opts) {
   const force = !!(opts && opts.force);
-  const r = await MiniSync.storage.getLocal(['sync_enabled', 'sync_interval', 'webdav_url']);
-  const wanted = !!(r.sync_enabled && r.webdav_url);
+  const r = await MiniSync.storage.getLocal(['sync_enabled', 'sync_interval', 'webdav_url', 'webdav_config']);
+  const config = MiniSync.utils.resolveWebDAVConfigData(r);
+  const wanted = !!(r.sync_enabled && config.url);
   // ★ 必须夹取：这个值可以由导入的备份文件/被手工改过的 storage 直通这里，
   //   负数会让 chrome.alarms.create 抛错（自动同步静默失效），极小值会被夹到 1 分钟高频轮询。
   const interval = MiniSync.utils.clampSyncInterval(r.sync_interval);
@@ -1230,12 +1233,13 @@ async function ensureAutoSyncAlarm(reason, opts) {
  */
 async function persistAutoSyncReport() {
   try {
-    const r = await MiniSync.storage.getLocal(['sync_enabled', 'webdav_url', 'sync_interval', 'last_sync_at', 'auto_sync_next_at']);
+    const r = await MiniSync.storage.getLocal(['sync_enabled', 'webdav_url', 'webdav_config', 'sync_interval', 'last_sync_at', 'auto_sync_next_at']);
+    const config = MiniSync.utils.resolveWebDAVConfigData(r);
     await MiniSync.storage.setLocal({
       auto_sync_report: {
         at: Date.now(),
         syncEnabled: !!r.sync_enabled,
-        hasUrl: !!r.webdav_url,
+        hasUrl: !!config.url,
         interval: MiniSync.utils.clampSyncInterval(r.sync_interval),
         lastSyncAt: r.last_sync_at || null,
         nextAt: r.auto_sync_next_at || null,
@@ -1326,8 +1330,9 @@ async function catchUpMissedAutoSync() {
 
 async function _doCatchUpMissedAutoSync() {
   const r = await MiniSync.storage.getLocal([
-    'sync_enabled', 'webdav_url', 'sync_interval', 'auto_sync_next_at', 'last_sync_at'
+    'sync_enabled', 'webdav_url', 'webdav_config', 'sync_interval', 'auto_sync_next_at', 'last_sync_at'
   ]);
+  const config = MiniSync.utils.resolveWebDAVConfigData(r);
   // 每次判定都记账：「没跑」的理由（未开启 / 没台账 / 还没到点）必须留在诊断里 ——
   // 手机端 console 读不到，这是唯一能区分「没挂上」和「挂上了但不用跑」的证据。
   const note = (ran, reason, extra) => {
@@ -1337,8 +1342,8 @@ async function _doCatchUpMissedAutoSync() {
     });
     return Object.assign({ ran: !!ran, reason: reason || undefined }, extra || {});
   };
-  if (!(r.sync_enabled && r.webdav_url)) {
-    return note(false, '未开启或未配置', { syncEnabled: !!r.sync_enabled, hasUrl: !!r.webdav_url });
+  if (!(r.sync_enabled && config.url)) {
+    return note(false, '未开启或未配置', { syncEnabled: !!r.sync_enabled, hasUrl: !!config.url });
   }
   const intervalMs = MiniSync.utils.clampSyncInterval(r.sync_interval) * 60000;
   // 台账缺失时用「上次同步 + 一个间隔」推算；连上次同步都没有就不猜
@@ -1385,12 +1390,13 @@ function syncOnceOnStartup(reason) {
       return Object.assign({ ran: !!ran, reason: text || undefined }, extra || {});
     };
     const r = await MiniSync.storage.getLocal([
-      'sync_enabled', 'webdav_url', 'webdav_user', 'webdav_password', 'sync_interval'
+      'sync_enabled', 'webdav_config', 'webdav_url', 'webdav_user', 'webdav_password', 'sync_interval'
     ]);
+    const config = MiniSync.utils.resolveWebDAVConfigData(r);
     // 「配置检查」：自动同步开着 + WebDAV 三项齐全才动手。缺一项就如实记账，
     // 绝不拿空配置去发请求（那只会得到一次必然失败的网络错误）。
     const syncEnabled = !!r.sync_enabled;
-    const configComplete = !!(r.webdav_url && r.webdav_user && r.webdav_password);
+    const configComplete = !!(config.url && config.username && config.password);
     if (!syncEnabled || !configComplete) {
       return note(false, !syncEnabled ? '自动同步未开启' : 'WebDAV 配置不完整',
         { syncEnabled, configComplete });
@@ -1426,9 +1432,9 @@ function syncOnceOnStartup(reason) {
  * @returns {Promise<Object>}
  */
 async function runAutoSync() {
-  const r = await MiniSync.storage.getLocal(['sync_type', 'sync_enabled', 'webdav_url']);
+  const r = await MiniSync.storage.getLocal(['sync_type', 'sync_enabled', 'webdav_url', 'webdav_config']);
   if (!r.sync_enabled) return { ok: true, skipped: true, message: '自动同步未开启' };
-  if (!r.webdav_url) return { ok: true, skipped: true, message: '未配置 WebDAV' };
+  if (!MiniSync.utils.resolveWebDAVConfigData(r).url) return { ok: true, skipped: true, message: '未配置 WebDAV' };
   const mode = r.sync_type || MERGE_MODE;
   const fn = {
     [UPLOAD_MODE]: () => MiniSync.actions.uploadBookmarks({ auto: true }),
@@ -1602,8 +1608,8 @@ async function handleBookmarkRemoved(id, removeInfo) {
   await MiniSync.orchestrator.saveLocalSnapshot();
 
   // 5. 防抖触发一次合并，把墓碑推上云并消费云端墓碑
-  const cfg = await MiniSync.storage.getLocal(['sync_enabled', 'webdav_url']);
-  if (!cfg.sync_enabled || !cfg.webdav_url) {
+  const cfg = await MiniSync.storage.getLocal(['sync_enabled', 'webdav_url', 'webdav_config']);
+  if (!cfg.sync_enabled || !MiniSync.utils.resolveWebDAVConfigData(cfg).url) {
     return;
   }
   if (_removeDebounceTimer) clearTimeout(_removeDebounceTimer);

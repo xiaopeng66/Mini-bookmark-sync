@@ -1248,7 +1248,14 @@ document.getElementById('exportConfigBtn')?.addEventListener('click', async () =
   setBackupResult('');
   try {
     const keys = Object.keys(MiniSync.utils.BACKUP_FIELDS);
-    const data = await chrome.storage.local.get(keys);
+    const data = await chrome.storage.local.get(keys.concat('webdav_config'));
+    if (data.webdav_config) {
+      const config = MiniSync.utils.resolveWebDAVConfigData(data);
+      Object.assign(data, {
+        webdav_url: config.url, webdav_user: config.username, webdav_password: config.password,
+        webdav_bookmark_path: config.filename.includes('/') ? config.filename.slice(0, config.filename.lastIndexOf('/')) : ''
+      });
+    }
     const manifestVersion = (chrome.runtime.getManifest ? chrome.runtime.getManifest().version : null);
     const backup = MiniSync.utils.buildConfigBackup(data, { manifestVersion });
     const n = Object.keys(backup.config).length;
